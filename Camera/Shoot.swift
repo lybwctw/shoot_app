@@ -1,10 +1,11 @@
 import SwiftUI
 import AVFoundation
+import CoreImage
 
 @main
 struct ShootApp: App {
     var body: some Scene {
-        WindowGroup { CameraScreen() }
+        WindowGroup { CameraScreen().ignoresSafeArea() }
     }
 }
 
@@ -16,19 +17,25 @@ struct CameraScreen: UIViewControllerRepresentable {
 final class CameraController: UIViewController {
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "camera.session")
-    private lazy var preview = AVCaptureVideoPreviewLayer(session: session)
+    private let preview = UIImageView()
+    private let frames = DispatchQueue(label: "camera.frames")
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let pending = DispatchSemaphore(value: 1)
+    private var grayscale = false // Accessed only on frames.
     private let message = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        preview.videoGravity = .resizeAspectFill
-        view.layer.addSublayer(preview)
+        preview.contentMode = .scaleAspectFill
+        preview.clipsToBounds = true
+        view.addSubview(preview)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         message.setTitleColor(.white, for: .normal)
         message.titleLabel?.numberOfLines = 0
         message.titleLabel?.textAlignment = .center
         message.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        message.addTarget(self, action: #selector(tapped), for: .touchUpInside)
+        message.isUserInteractionEnabled = false
         view.addSubview(message)
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(start), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -61,6 +68,8 @@ final class CameraController: UIViewController {
     @objc private func tapped() {
         if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
             UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+        } else if message.currentTitle == nil && preview.image != nil {
+            frames.async { self.grayscale.toggle() }
         } else {
             start()
         }
@@ -91,12 +100,46 @@ final class CameraController: UIViewController {
                         self?.failed()
                         return
                     }
+                    session.beginConfiguration()
+                    if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
                     session.addInput(input)
+                    let output = AVCaptureVideoDataOutput()
+                    output.alwaysDiscardsLateVideoFrames = true
+                    output.setSampleBufferDelegate(self, queue: self?.frames)
+                    guard session.canAddOutput(output) else {
+                        session.removeInput(input)
+                        session.commitConfiguration()
+                        self?.failed()
+                        return
+                    }
+                    session.addOutput(output)
+                    session.commitConfiguration()
                 }
                 if !session.isRunning { session.startRunning() }
             }
         default:
             message.setTitle("此设备限制了相机使用", for: .normal)
+        }
+    }
+}
+
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              pending.wait(timeout: .now()) == .success else { return }
+        // The rear camera delivers landscape buffers. This app is portrait-only.
+        var image = CIImage(cvPixelBuffer: buffer).oriented(.right)
+        if grayscale {
+            image = image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+        }
+        guard let frame = context.createCGImage(image, from: image.extent) else {
+            pending.signal()
+            return
+        }
+        DispatchQueue.main.async { [weak self, pending] in
+            self?.preview.image = UIImage(cgImage: frame)
+            pending.signal()
         }
     }
 }
