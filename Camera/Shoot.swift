@@ -5,7 +5,7 @@ import PhotosUI
 @main
 struct ShootApp: App {
     var body: some Scene {
-        WindowGroup { Screen().ignoresSafeArea() }
+        WindowGroup { Screen().ignoresSafeArea().statusBarHidden(true) }
     }
 }
 struct Screen: UIViewControllerRepresentable {
@@ -36,11 +36,15 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var loading = false
     var boxes = [Box]()
     var shots = ShotCounter()
-    let scoreboard = UIButton(type:.system)
+    let scoreboard = UILabel(), rateLabel = UILabel()
+    let drawer = UIScrollView()
+    let gear = UIButton(type:.system), detectionButton = UIButton(type:.system)
+    let actions = UIStackView()
     func updateScore(_ hit: Bool? = nil) {
         let made = shots.made, missed = shots.missed
         let rate = made+missed == 0 ? "—" : String(format:"%.0f%%",100*Double(made)/Double(made+missed))
-        scoreboard.setTitle("命中 \(made)   未中 \(missed)   \(rate)   清零",for:.normal)
+        scoreboard.text = "命中  \(made)     未命中  \(missed)"
+        rateLabel.text = "命中率  " + rate
         scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
         if let hit {
             scoreboard.backgroundColor = hit ? .systemGreen : .systemOrange
@@ -75,35 +79,53 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         super.viewDidLoad()
         view.backgroundColor = .black
         preview.contentMode = .scaleAspectFit
-        preview.isUserInteractionEnabled = true
-        preview.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(toggle)))
         view.addSubview(preview)
         status.textColor = .white
         status.backgroundColor = UIColor.black.withAlphaComponent(0.65)
         status.font = .boldSystemFont(ofSize:15)
         status.layer.cornerRadius = 10
         status.clipsToBounds = true
-        view.addSubview(status)
-        scoreboard.setTitleColor(.white,for:.normal)
-        scoreboard.titleLabel?.font = .monospacedDigitSystemFont(ofSize:14,weight:.bold)
-        scoreboard.layer.cornerRadius = 10
-        scoreboard.addTarget(self,action:#selector(resetScore),for:.touchUpInside)
+        scoreboard.textColor = .white
+        scoreboard.textAlignment = .center
+        scoreboard.font = .monospacedDigitSystemFont(ofSize:18,weight:.bold)
+        scoreboard.layer.cornerRadius = 15
+        scoreboard.clipsToBounds = true
         view.addSubview(scoreboard)
         updateScore()
-        controls.spacing = 5
-        view.addSubview(controls)
-        for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick)),(UIButton(type:.system),"设置",#selector(settings))] {
+        drawer.backgroundColor = UIColor(white:0.08,alpha:0.94)
+        drawer.layer.cornerRadius = 18
+        drawer.isHidden = true
+        drawer.alwaysBounceVertical = false
+        drawer.overrideUserInterfaceStyle = .dark
+        view.addSubview(drawer)
+        for row in [controls,actions] {
+            row.spacing = 6
+            row.distribution = .fillEqually
+            drawer.addSubview(row)
+        }
+        drawer.addSubview(status)
+        rateLabel.textColor = .white
+        rateLabel.font = .boldSystemFont(ofSize:16)
+        drawer.addSubview(rateLabel)
+        gear.configuration = .filled()
+        gear.configuration?.image = UIImage(systemName:"gearshape.fill")
+        gear.configuration?.baseBackgroundColor = UIColor.black.withAlphaComponent(0.72)
+        gear.accessibilityLabel = "设置"
+        gear.addTarget(self,action:#selector(settings),for:.touchUpInside)
+        view.addSubview(gear)
+        for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick)),(detectionButton,"检测开",#selector(toggle)),(UIButton(type:.system),"清零",#selector(resetScore))] {
             var config = UIButton.Configuration.filled()
             config.title = title
             config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.7)
             config.baseForegroundColor = .white
             button.configuration = config
             button.addTarget(self,action:action,for:.touchUpInside)
-            controls.addArrangedSubview(button)
+            let row = button === detectionButton || title == "清零" ? actions : controls
+            row.addArrangedSubview(button)
         }
         trackingButton.configuration = .filled()
         trackingButton.addTarget(self,action:#selector(toggleTracking),for:.touchUpInside)
-        controls.addArrangedSubview(trackingButton)
+        actions.insertArrangedSubview(trackingButton,at:1)
         trackingTitle()
         pause.isHidden = true
         setupTools()
@@ -121,18 +143,24 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         super.viewDidLayoutSubviews()
         preview.frame = view.bounds
         let safe = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx:14,dy:12)
-        let size = controls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        controls.frame = CGRect(x:safe.maxX-size.width,y:safe.maxY-44,width:size.width,height:44)
+        gear.frame = CGRect(x:safe.maxX-46,y:safe.minY,width:46,height:46)
+        scoreboard.frame = CGRect(x:safe.minX,y:safe.minY,width:218,height:46)
+        scoreboard.adjustsFontSizeToFitWidth = true
         layoutTools(safe)
-        scoreboard.frame = CGRect(x:safe.minX,y:safe.minY+39,width:min(238,safe.width-336 > 210 ? safe.width-336 : 210),height:40)
-        scoreboard.titleLabel?.adjustsFontSizeToFitWidth = true
-        status.sizeToFit()
-        status.frame = CGRect(x:safe.minX,y:safe.minY,width:min(safe.width,status.bounds.width+6),height:34)
+        scoreboard.isHidden = !drawer.isHidden && drawer.frame.intersects(scoreboard.frame)
         drawBoxes()
     }
     func show(_ text:String) {
         let value = "  " + text + "  "
-        if status.text != value { status.text = value; view.setNeedsLayout() }
+        if status.text != value {
+            status.text = value
+            if drawer.isHidden && ["失败","无法","不可用","允许相机"].contains(where:{ text.contains($0) }) {
+                settings()
+                view.layoutIfNeeded()
+                drawer.scrollRectToVisible(status.frame,animated:false)
+            }
+            view.setNeedsLayout()
+        }
     }
     func trackingTitle() {
         trackingButton.configuration?.title = tracking ? "追踪开" : "追踪关"
@@ -154,6 +182,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     @objc func toggle() {
         guard !loading else { return }
         enabled.toggle()
+        detectionButton.configuration?.title = enabled ? "检测开" : "检测关"
         shots.interrupt()
         tracker = ByteTracker()
         timing.isHidden = true
@@ -166,7 +195,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func drawBoxes() {
         preview.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        guard let size = preview.image?.size else { return }
+        guard !drawer.isHidden, let size = preview.image?.size else { return }
         let fit = AVMakeRect(aspectRatio:size,insideRect:preview.bounds)
         let scale = fit.width/size.width
         for b in boxes {

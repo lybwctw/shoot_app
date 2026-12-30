@@ -4,12 +4,12 @@ import AVFoundation
 extension Camera {
     func setupTools() {
         for v in [bar,panel,timing] {
-            view.addSubview(v)
+            drawer.addSubview(v)
             v.backgroundColor = UIColor.black.withAlphaComponent(0.78)
             v.layer.cornerRadius = 10
             v.clipsToBounds = true
         }
-        panel.isHidden = true
+        timing.adjustsFontSizeToFitWidth = true
         panel.addSubview(modelPicker)
         modelPicker.selectedSegmentIndex = UserDefaults.standard.bool(forKey:"directModel") ? 1 : 0
         modelPicker.overrideUserInterfaceStyle = .dark
@@ -35,14 +35,23 @@ extension Camera {
     }
 
     func layoutTools(_ safe:CGRect) {
-        timing.frame = CGRect(x:safe.maxX-310,y:safe.minY,width:310,height:34)
-        timing.isHidden = timing.text == nil
+        drawer.frame = CGRect(x:safe.maxX-408,y:safe.minY,width:354,height:safe.height)
+        rateLabel.frame = CGRect(x:14,y:6,width:326,height:30)
+        controls.frame = CGRect(x:12,y:40,width:330,height:44)
         bar.isHidden = player == nil
-        bar.frame = CGRect(x:safe.minX,y:safe.maxY-94,width:safe.width,height:44)
-        elapsed.frame = CGRect(x:0,y:0,width:68,height:44)
-        total.frame = CGRect(x:safe.width-68,y:0,width:68,height:44)
-        timeline.frame = CGRect(x:70,y:0,width:safe.width-140,height:44)
-        panel.frame = CGRect(x:safe.maxX-330,y:bar.isHidden ? safe.maxY-188 : safe.maxY-238,width:330,height:136)
+        bar.frame = CGRect(x:12,y:90,width:330,height:44)
+        elapsed.frame = CGRect(x:0,y:0,width:66,height:44)
+        total.frame = CGRect(x:264,y:0,width:66,height:44)
+        timeline.frame = CGRect(x:68,y:0,width:194,height:44)
+        let y: CGFloat = bar.isHidden ? 90 : 140
+        actions.frame = CGRect(x:12,y:y,width:330,height:44)
+        panel.frame = CGRect(x:12,y:y+50,width:330,height:136)
+        status.adjustsFontSizeToFitWidth = true
+        status.textAlignment = .center
+        status.frame = CGRect(x:12,y:y+192,width:330,height:32)
+        timing.frame = CGRect(x:12,y:y+230,width:330,height:32)
+        timing.isHidden = timing.text == nil
+        drawer.contentSize = CGSize(width:354,height:y+274)
         modelPicker.frame = CGRect(x:12,y:94,width:306,height:34)
         confText.frame = CGRect(x:0,y:3,width:144,height:44)
         iouText.frame = CGRect(x:0,y:47,width:144,height:44)
@@ -50,7 +59,14 @@ extension Camera {
         iou.frame = CGRect(x:144,y:47,width:170,height:44)
     }
 
-    @objc func settings() { panel.isHidden.toggle() }
+    @objc func settings() {
+        drawer.isHidden.toggle()
+        gear.configuration?.image = UIImage(systemName:drawer.isHidden ? "gearshape.fill" : "xmark")
+        gear.accessibilityLabel = drawer.isHidden ? "设置" : "关闭设置"
+        if !drawer.isHidden { drawer.setContentOffset(.zero,animated:false) }
+        view.setNeedsLayout()
+        drawBoxes()
+    }
     @objc func changeModel() {
         shots.interrupt()
         tracker = ByteTracker()
