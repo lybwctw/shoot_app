@@ -52,6 +52,7 @@ extension Camera {
 
     @objc func settings() { panel.isHidden.toggle() }
     @objc func changeModel() {
+        shots.interrupt()
         tracker = ByteTracker()
         UserDefaults.standard.set(modelPicker.selectedSegmentIndex == 1,forKey:"directModel")
         labels()
@@ -93,6 +94,7 @@ extension Camera {
     }
     @objc func beginSeek() {
         guard let player else { return }
+        shots.interrupt()
         tracker = ByteTracker()
         if !seeking { resumeAfterSeek = player.rate > 0 }
         seekID += 1

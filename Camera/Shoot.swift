@@ -35,6 +35,29 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var resumePlayback = false
     var loading = false
     var boxes = [Box]()
+    var shots = ShotCounter()
+    let scoreboard = UIButton(type:.system)
+    func updateScore(_ hit: Bool? = nil) {
+        let made = shots.made, missed = shots.missed
+        let rate = made+missed == 0 ? "—" : String(format:"%.0f%%",100*Double(made)/Double(made+missed))
+        scoreboard.setTitle("命中 \(made)   未中 \(missed)   \(rate)   清零",for:.normal)
+        scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        if let hit {
+            scoreboard.backgroundColor = hit ? .systemGreen : .systemOrange
+            UIView.animate(withDuration:0.7,delay:0.5,options:.allowUserInteraction,animations:{
+                self.scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+            })
+        }
+    }
+    @objc func resetScore() {
+        let alert = UIAlertController(title:"清空投篮统计？",message:nil,preferredStyle:.alert)
+        alert.addAction(UIAlertAction(title:"取消",style:.cancel))
+        alert.addAction(UIAlertAction(title:"清零",style:.destructive) { _ in
+            self.shots = ShotCounter()
+            self.updateScore()
+        })
+        present(alert,animated:true)
+    }
     var tracker = ByteTracker()
     let trackingButton = UIButton(type:.system)
     var tracking = !UserDefaults.standard.bool(forKey:"trackingOff")
@@ -61,6 +84,12 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         status.layer.cornerRadius = 10
         status.clipsToBounds = true
         view.addSubview(status)
+        scoreboard.setTitleColor(.white,for:.normal)
+        scoreboard.titleLabel?.font = .monospacedDigitSystemFont(ofSize:14,weight:.bold)
+        scoreboard.layer.cornerRadius = 10
+        scoreboard.addTarget(self,action:#selector(resetScore),for:.touchUpInside)
+        view.addSubview(scoreboard)
+        updateScore()
         controls.spacing = 5
         view.addSubview(controls)
         for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick)),(UIButton(type:.system),"设置",#selector(settings))] {
@@ -95,6 +124,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let size = controls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         controls.frame = CGRect(x:safe.maxX-size.width,y:safe.maxY-44,width:size.width,height:44)
         layoutTools(safe)
+        scoreboard.frame = CGRect(x:safe.minX,y:safe.minY+39,width:min(238,safe.width-336 > 210 ? safe.width-336 : 210),height:40)
+        scoreboard.titleLabel?.adjustsFontSizeToFitWidth = true
         status.sizeToFit()
         status.frame = CGRect(x:safe.minX,y:safe.minY,width:min(safe.width,status.bounds.width+6),height:34)
         drawBoxes()
@@ -109,6 +140,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         view.setNeedsLayout()
     }
     @objc func toggleTracking() {
+        shots.interrupt()
         tracking.toggle()
         UserDefaults.standard.set(!tracking,forKey:"trackingOff")
         trackingTitle()
@@ -122,6 +154,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     @objc func toggle() {
         guard !loading else { return }
         enabled.toggle()
+        shots.interrupt()
         tracker = ByteTracker()
         timing.isHidden = true
         timing.text = nil
@@ -232,6 +265,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                 preview.image = UIImage(cgImage:cg)
                 timing.isHidden = results == nil
                 boxes = results?.boxes ?? []
+                if detect, let hit = shots.observe(boxes,at:time) { updateScore(hit) }
                 timing.text = results.map { String(format:"  预处理 %.1f   推理 %.1f   后处理 %.1f ms  ", $0.pre,$0.inference,$0.post) }
                 drawBoxes()
                 let name = direct ? "NMS-Free" : "RAW"
@@ -337,6 +371,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         guard let player else { return }
         if player.rate == 0 {
             if pause.configuration?.title == "重播" {
+                shots.interrupt()
                 tracker = ByteTracker()
                 generation += 1
                 player.seek(to:.zero)
@@ -349,6 +384,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         }
     }
     func clearVideo() {
+        shots = ShotCounter()
+        updateScore()
         tracker = ByteTracker()
         pause.isEnabled = true
         seekID += 1

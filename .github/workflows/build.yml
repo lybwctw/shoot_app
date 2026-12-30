@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          swiftc Camera/ByteTracker.swift Tests/main.swift -o tracker-tests
+          swiftc Camera/ByteTracker.swift Camera/ShotCounter.swift Tests/main.swift -o tracker-tests
           ./tracker-tests
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
