@@ -58,9 +58,15 @@ private struct Track {
     mutating func update(_ b: Box, time: Double) {
         let dt = CGFloat(time-last)
         if dt > 0.001 {
-            let weight: CGFloat = samples == 1 ? 1 : 0.7
+            let rebound = cls == 0 && velocity.dy > observed.height*3 &&
+                b.rect.midY < observed.midY - observed.height*0.15
+            let weight: CGFloat = samples == 1 || rebound ? 1 : 0.7
             velocity.dx += weight*((b.rect.midX-observed.midX)/dt-velocity.dx)
             velocity.dy += weight*((b.rect.midY-observed.midY)/dt-velocity.dy)
+            if rebound {
+                // Discard the downward momentum immediately on a direction reversal.
+                axes[1] = Axis(x:b.rect.midY,v:velocity.dy/30)
+            }
             samples += 1
         }
         observed = b.rect
@@ -85,6 +91,17 @@ private struct Track {
         let d1 = hypot(x-b.rect.midX,y-b.rect.midY)
         let d2 = hypot(predicted.midX-b.rect.midX,predicted.midY-b.rect.midY)
         var distance = min(d1,d2)/size
+        // Allow an impact anywhere in a short frame gap. Horizontal motion
+        // should stay consistent even as the vertical velocity reverses.
+        if samples >= 2 && gap <= 0.22 && velocity.dy > size*3 && abs(ratio-1) < 0.4 {
+            let lateral = abs(x-b.rect.midX)/size
+            let rise = (observed.midY-b.rect.midY)/size
+            let travelY = velocity.dy*gap/size
+            if lateral < 1.1 && rise >= -travelY && rise <= travelY+0.85 {
+                let reflected = abs(rise-0.75*travelY)
+                distance = min(distance,0.35+lateral+0.25*reflected)
+            }
+        }
         // A rim impact can reverse velocity while the ball is hidden.
         if !weak && samples >= 3 && missed >= 2 && gap <= 0.85 && abs(ratio-1) < 0.35 {
             let near = hypot(observed.midX-b.rect.midX,observed.midY-b.rect.midY)/size

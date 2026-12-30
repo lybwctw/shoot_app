@@ -36,3 +36,12 @@ for i in 0..<10 {
     let b = pair.step([box(x,0.9),box(520-x,0.7)],high:0.4,time:Double(i)/30)
     precondition(b.map { $0.trackID ?? 0 } == [1,2])
 }
+
+// Two rebounds, including a missed frame and a low-score return.
+let bounce = ByteTracker()
+let heights: [CGFloat?] = [100,135,170,145,122,108,100,105,118,140,170,nil,124,108]
+for (i,y) in heights.enumerated() {
+    let detections = y.map { [Box(rect:CGRect(x:CGFloat(i)*3,y:$0,width:24,height:24),cls:0,score:i == 12 ? 0.18 : 0.8)] } ?? []
+    let result = bounce.step(detections,high:0.25,time:Double(i)/30)
+    if y != nil { precondition(result.first?.trackID == 1) }
+}
