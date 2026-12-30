@@ -35,7 +35,7 @@ extension Camera {
     }
 
     func layoutTools(_ safe:CGRect) {
-        drawer.frame = CGRect(x:safe.maxX-408,y:safe.minY,width:354,height:safe.height)
+        drawer.frame = CGRect(x:safe.minX+54,y:safe.minY,width:354,height:safe.height)
         rateLabel.frame = CGRect(x:14,y:6,width:326,height:30)
         controls.frame = CGRect(x:12,y:40,width:330,height:44)
         bar.isHidden = player == nil

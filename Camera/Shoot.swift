@@ -143,8 +143,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         super.viewDidLayoutSubviews()
         preview.frame = view.bounds
         let safe = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx:14,dy:12)
-        gear.frame = CGRect(x:safe.maxX-46,y:safe.minY,width:46,height:46)
-        scoreboard.frame = CGRect(x:safe.minX,y:safe.minY,width:218,height:46)
+        gear.frame = CGRect(x:safe.minX,y:safe.minY,width:46,height:46)
+        scoreboard.frame = CGRect(x:view.bounds.midX-109,y:safe.maxY-46,width:218,height:46)
         scoreboard.adjustsFontSizeToFitWidth = true
         layoutTools(safe)
         scoreboard.isHidden = !drawer.isHidden && drawer.frame.intersects(scoreboard.frame)
