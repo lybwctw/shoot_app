@@ -79,4 +79,3 @@ final class Detector {
                       post:(CACurrentMediaTime()-predicted)*1000)
     }
 }
-

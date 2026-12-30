@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 struct Box {
     let rect: CGRect

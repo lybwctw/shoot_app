@@ -28,5 +28,3 @@ jobs:
         with:
           name: Shoot-unsigned
           path: Shoot.ipa
-
-

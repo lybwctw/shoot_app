@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 func box(_ x: CGFloat, _ score: Float, _ cls: Int = 0) -> Box {
     Box(rect:CGRect(x:x,y:0,width:24,height:24),cls:cls,score:score)
 }
