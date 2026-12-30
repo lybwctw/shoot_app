@@ -57,6 +57,11 @@ private struct Track {
     }
     mutating func update(_ b: Box, time: Double) {
         let dt = CGFloat(time-last)
+        if cls == 2 && dt > 0.35 {
+            // Don't carry stale velocity through an occlusion.
+            self = Track(b,id,time)
+            return
+        }
         if dt > 0.001 {
             let rebound = cls == 0 && velocity.dy > observed.height*3 &&
                 b.rect.midY < observed.midY - observed.height*0.15
@@ -76,6 +81,26 @@ private struct Track {
         }
         missed = 0
         last = time
+    }
+
+    // Compare with both the last observation and a short extrapolation.
+    // Foot position remains informative when a player crouches or raises arms.
+    func playerCost(_ b: Box, time: Double, weak: Bool) -> Double {
+        let age = max(0,time-last)
+        let h = max(observed.height,b.rect.height)
+        let ratio = min(observed.height,b.rect.height)/h
+        guard ratio >= 0.45 else { return 2 }
+        let dt = CGFloat(min(age,0.35))
+        let dx = b.rect.midX-observed.midX
+        let dy = b.rect.midY-observed.midY
+        let feet = b.rect.maxY-observed.maxY
+        let still = hypot(dx,min(abs(dy),abs(feet)))/h
+        let moving = hypot(dx-velocity.dx*dt,dy-velocity.dy*dt)/h
+        let distance = min(still,moving)
+        let gate = min(0.85,0.32+CGFloat(age)*0.7)
+        guard distance <= gate else { return 2 }
+        let penalty = 0.18*Double(1-ratio) + 0.09*age
+        return Double(distance/gate)*(weak ? 0.43 : 0.62) + penalty
     }
 
     // Small fast balls often move several diameters between processed frames.
@@ -172,9 +197,12 @@ final class ByteTracker {
 
     func step(_ detections: [Box], high: Float, time: Double) -> [Box] {
         let elapsed = time-(previous ?? time)
-        if elapsed < 0 || elapsed > 1 { tracks.removeAll() }
+        if elapsed < 0 { tracks.removeAll() }
         previous = time
-        tracks.removeAll { time-$0.last > 1 || $0.missed > 30 }
+        tracks.removeAll {
+            if $0.cls == 2 { return time-$0.last > 2.5 }
+            return time-$0.last > 1 || $0.missed > 30
+        }
         let dt = CGFloat(max(0,min(30,elapsed*30)))
         for i in tracks.indices {
             for k in 0..<4 { tracks[i].axes[k].predict(dt) }
@@ -184,9 +212,15 @@ final class ByteTracker {
         let strong = input.filter { $0.score >= high }
         let weak = input.filter { $0.score < high }
         var matched = Set<Int>(), claimed = Set<Int>(), output = [Box]()
-        // Weak detections can reconnect a recently missed ball, but cannot start IDs.
+        // Weak detections can reconnect recent tracks, but cannot start IDs.
         for pass in 0...1 {
-            let indices = tracks.indices.filter { !matched.contains($0) && (pass == 0 || tracks[$0].missed == 0 || (tracks[$0].cls == 0 && tracks[$0].missed <= 4)) }
+            let indices = tracks.indices.filter { index in
+                guard !matched.contains(index) else { return false }
+                let track = tracks[index]
+                if pass == 0 { return true }
+                if track.cls == 2 { return time-track.last <= 1.2 }
+                return track.missed == 0 || (track.cls == 0 && track.missed <= 4)
+            }
             let boxes = pass == 0 ? strong : weak
             let costs: [[Double]] = indices.map { i in
                 let a = tracks[i].rect
@@ -196,6 +230,11 @@ final class ByteTracker {
                     let area: CGFloat = r.isEmpty ? 0 : r.width*r.height
                     let union = a.width*a.height + b.rect.width*b.rect.height - area
                     let cost = 1.0-Double(area/union)
+                    if b.cls == 2 {
+                        let position = tracks[i].playerCost(b,time:time,weak:pass == 1)
+                        if time-tracks[i].last > 0.35 { return position }
+                        return min(cost,position + 0.10*cost)
+                    }
                     let motion = b.cls == 0 ? min(cost,tracks[i].ballCost(b,time:time,weak:pass == 1)) : cost
                     // For a singleton prefer a plausible match with stronger evidence.
                     if fixedIDs[b.cls] != nil && motion <= (pass == 0 ? 0.8 : 0.5) {

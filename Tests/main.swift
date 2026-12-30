@@ -79,3 +79,20 @@ precondition(sample(100,40,6) == nil)
 precondition(sample(100,110,6.1) == nil)
 precondition(sample(190,160,6.2) == false)
 precondition(shots.made == 1 && shots.missed == 2)
+
+// A narrow, slowly moving player should survive frame loss, a posture
+// change and weak recovery without forcing all players to share one ID.
+func person(_ x: CGFloat, _ h: CGFloat = 160, _ score: Float = 0.8) -> Box {
+    Box(rect:CGRect(x:x,y:220-h,width:40,height:h),cls:2,score:score)
+}
+let people = ByteTracker()
+func peopleIDs(_ t: Double, _ boxes: [Box]) -> [Int] {
+    people.step(boxes,high:0.25,time:t).sorted { $0.rect.midX < $1.rect.midX }.compactMap { $0.trackID }
+}
+precondition(peopleIDs(0,[person(20),person(340,160,0.7)]) == [3,4])
+precondition(peopleIDs(0.1,[person(340),person(60,110)]) == [3,4])
+for i in 1...45 { precondition(peopleIDs(0.1+Double(i)/60,[]).isEmpty) }
+precondition(peopleIDs(0.9,[person(68,125,0.16),person(335)]) == [3,4])
+precondition(peopleIDs(2.9,[person(330),person(75)]) == [3,4])
+precondition(peopleIDs(3.0,[person(800)]) == [5])
+precondition(peopleIDs(6,[person(75)]) == [6])
