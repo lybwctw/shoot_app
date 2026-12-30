@@ -35,6 +35,13 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var resumePlayback = false
     var loading = false
     var boxes = [Box]()
+    let timing = UILabel(), elapsed = UILabel(), total = UILabel()
+    let timeline = UISlider(), conf = UISlider(), iou = UISlider()
+    let panel = UIView(), bar = UIView()
+    let confText = UILabel(), iouText = UILabel()
+    var seeking = false, resumeAfterSeek = false, refresh = false
+    var lastImage: CIImage?
+    var seekID = 0
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscapeRight }
     override func viewDidLoad() {
@@ -52,7 +59,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         view.addSubview(status)
         controls.spacing = 10
         view.addSubview(controls)
-        for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick))] {
+        for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick)),(UIButton(type:.system),"设置",#selector(settings))] {
             var config = UIButton.Configuration.filled()
             config.title = title
             config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.7)
@@ -62,6 +69,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
             controls.addArrangedSubview(button)
         }
         pause.isHidden = true
+        setupTools()
         let center = NotificationCenter.default
         center.addObserver(self,selector:#selector(active),name:UIApplication.didBecomeActiveNotification,object:nil)
         center.addObserver(self,selector:#selector(inactive),name:UIApplication.willResignActiveNotification,object:nil)
@@ -78,6 +86,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let safe = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx:14,dy:12)
         let size = controls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         controls.frame = CGRect(x:safe.maxX-size.width,y:safe.maxY-44,width:size.width,height:44)
+        layoutTools(safe)
         status.sizeToFit()
         status.frame = CGRect(x:safe.minX,y:safe.minY,width:min(safe.width,status.bounds.width+6),height:34)
         drawBoxes()
@@ -89,6 +98,9 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     @objc func toggle() {
         guard !loading else { return }
         enabled.toggle()
+        timing.isHidden = true
+        timing.text = nil
+        refresh = enabled && player != nil
         generation += 1
         boxes = []
         drawBoxes()
@@ -165,6 +177,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func process(_ image:CIImage) {
         let id = generation, detect = enabled
+        let threshold = conf.value, overlap = CGFloat(iou.value)
         let firstVideoFrame = player != nil && preview.image == nil
         frames.async { [self] in
             let cg = detector.context.createCGImage(image,from:image.extent)
@@ -175,12 +188,14 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                     show(detect ? "正在检测" : "检测已关")
                 }
             }
-            let results = detect ? (try? detector.detect(image)) : []
+            let results = detect ? (try? detector.detect(image, conf:threshold, iou:overlap)) : nil
             DispatchQueue.main.async { [self] in
                 defer { busy.signal() }
                 guard id == generation, let cg else { return }
                 preview.image = UIImage(cgImage:cg)
-                boxes = results ?? []
+                timing.isHidden = results == nil
+                boxes = results?.boxes ?? []
+                timing.text = results.map { String(format:"  预处理 %.1f   推理 %.1f   后处理 %.1f ms  ", $0.pre,$0.inference,$0.post) }
                 drawBoxes()
                 show(!detect ? "检测已关" : results == nil ? "模型运行失败" : "检测已开 · " + String(boxes.count) + " 个目标")
             }
@@ -259,11 +274,22 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         guard let output,let player else { return }
         if player.currentItem?.status == .failed { show("播放失败，请重新选择视频"); return }
         let time = player.currentTime()
+        guard !seeking else { return }
+        updateTime(time.seconds)
+        if refresh, let lastImage, player.rate == 0 {
+            guard busy.wait(timeout:.now()) == .success else { return }
+            refresh = false
+            process(lastImage)
+            return
+        }
         guard output.hasNewPixelBuffer(forItemTime:time),busy.wait(timeout:.now()) == .success else { return }
         guard let buffer = output.copyPixelBuffer(forItemTime:time,itemTimeForDisplay:nil) else { busy.signal(); return }
         let t = transform
         let image = CIImage(cvPixelBuffer:buffer).transformed(by:CGAffineTransform(a:t.a,b:-t.b,c:-t.c,d:t.d,tx:0,ty:0))
-        process(image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY)))
+        let frame = image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY))
+        lastImage = frame
+        refresh = false
+        process(frame)
     }
     @objc func ended(_ note:Notification) {
         guard let item = note.object as? AVPlayerItem,item === player?.currentItem else { return }
@@ -281,6 +307,17 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         }
     }
     func clearVideo() {
+        pause.isEnabled = true
+        seekID += 1
+        seeking = false
+        lastImage = nil
+        refresh = false
+        timing.isHidden = true
+        timing.text = nil
+        timeline.value = 0
+        timeline.isEnabled = false
+        elapsed.text = "00:00"
+        total.text = "--:--"
         generation += 1
         transfer?.cancel()
         transfer = nil
