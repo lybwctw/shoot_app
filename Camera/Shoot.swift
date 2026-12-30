@@ -31,6 +31,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var link: CADisplayLink?
     var transform = CGAffineTransform.identity
     var file: URL?
+    var transfer: Progress?
     var resumePlayback = false
     var loading = false
     var boxes = [Box]()
@@ -164,9 +165,17 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func process(_ image:CIImage) {
         let id = generation, detect = enabled
+        let firstVideoFrame = player != nil && preview.image == nil
         frames.async { [self] in
-            let results = detect ? (try? detector.detect(image)) : []
             let cg = detector.context.createCGImage(image,from:image.extent)
+            if firstVideoFrame, let cg {
+                DispatchQueue.main.async { [self] in
+                    guard generation == id else { return }
+                    preview.image = UIImage(cgImage:cg)
+                    show(detect ? "正在检测" : "检测已关")
+                }
+            }
+            let results = detect ? (try? detector.detect(image)) : []
             DispatchQueue.main.async { [self] in
                 defer { busy.signal() }
                 guard id == generation, let cg else { return }
@@ -180,6 +189,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     @objc func pick() {
         guard !loading else { return }
         var config = PHPickerConfiguration()
+        config.preferredAssetRepresentationMode = .current
         config.filter = .videos
         config.selectionLimit = 1
         let picker = PHPickerViewController(configuration:config)
@@ -194,35 +204,54 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         setup.async { [session] in session.stopRunning() }
         show("正在读取视频")
         let id = generation
-        provider.loadFileRepresentation(forTypeIdentifier:"public.movie") { url,_ in
+        transfer = provider.loadInPlaceFileRepresentation(forTypeIdentifier:"public.movie") { url,_,_ in
             var copy:URL?
             if let url {
                 let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension)
-                do { try FileManager.default.copyItem(at:url,to:dest); copy = dest } catch {}
+                // Keep the picker file alive after this callback without duplicating its data.
+                do {
+                    do { try FileManager.default.linkItem(at:url,to:dest) }
+                    catch { try FileManager.default.copyItem(at:url,to:dest) }
+                    copy = dest
+                } catch { copy = nil }
             }
             DispatchQueue.main.async { [copy] in
                 guard self.generation == id else {
                     if let copy { try? FileManager.default.removeItem(at:copy) }
                     return
                 }
-                self.loading = false
-                guard let copy else { self.show("读取失败，请重新选择视频"); return }
+                self.transfer = nil
+                guard let copy else { self.loading = false; self.show("读取失败，请重新选择视频"); return }
                 self.file = copy
                 let asset = AVURLAsset(url:copy)
-                guard let track = asset.tracks(withMediaType:.video).first else { self.show("视频格式不支持"); return }
-                self.transform = track.preferredTransform
-                let item = AVPlayerItem(asset:asset)
-                let out = AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
-                item.add(out)
-                self.output = out
-                self.player = AVPlayer(playerItem:item)
-                self.player?.isMuted = true
-                self.pause.isHidden = false
-                self.pause.configuration?.title = "暂停"
-                self.view.setNeedsLayout()
-                self.link = CADisplayLink(target:self,selector:#selector(self.tick))
-                self.link?.add(to:.main,forMode:.common)
-                self.player?.play()
+                Task { @MainActor in
+                    let orientation: CGAffineTransform
+                    do {
+                        let tracks = try await asset.loadTracks(withMediaType:.video)
+                        guard let track = tracks.first else { throw CocoaError(.fileReadUnknown) }
+                        orientation = try await track.load(.preferredTransform)
+                    } catch {
+                        guard self.generation == id else { return }
+                        self.clearVideo()
+                        self.show("视频无法打开，请重新选择")
+                        return
+                    }
+                    guard self.generation == id else { return }
+                    self.loading = false
+                    self.transform = orientation
+                    let item = AVPlayerItem(asset:asset)
+                    let out = AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+                    item.add(out)
+                    self.output = out
+                    self.player = AVPlayer(playerItem:item)
+                    self.player?.isMuted = true
+                    self.pause.isHidden = false
+                    self.pause.configuration?.title = "暂停"
+                    self.view.setNeedsLayout()
+                    self.link = CADisplayLink(target:self,selector:#selector(self.tick))
+                    self.link?.add(to:.main,forMode:.common)
+                    self.player?.play()
+                }
             }
         }
     }
@@ -253,6 +282,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func clearVideo() {
         generation += 1
+        transfer?.cancel()
+        transfer = nil
         loading = false
         link?.invalidate()
         link = nil
