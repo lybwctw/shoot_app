@@ -38,6 +38,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     let timing = UILabel(), elapsed = UILabel(), total = UILabel()
     let timeline = UISlider(), conf = UISlider(), iou = UISlider()
     let panel = UIView(), bar = UIView()
+    let modelPicker = UISegmentedControl(items:["RAW + NMS","NMS-Free"])
     let confText = UILabel(), iouText = UILabel()
     var seeking = false, resumeAfterSeek = false, refresh = false
     var lastImage: CIImage?
@@ -178,6 +179,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     func process(_ image:CIImage) {
         let id = generation, detect = enabled
         let threshold = conf.value, overlap = CGFloat(iou.value)
+        let direct = modelPicker.selectedSegmentIndex == 1
         let firstVideoFrame = player != nil && preview.image == nil
         frames.async { [self] in
             let cg = detector.context.createCGImage(image,from:image.extent)
@@ -188,7 +190,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                     show(detect ? "正在检测" : "检测已关")
                 }
             }
-            let results = detect ? (try? detector.detect(image, conf:threshold, iou:overlap)) : nil
+            let results = detect ? (try? detector.detect(image, conf:threshold, iou:overlap, direct:direct)) : nil
             DispatchQueue.main.async { [self] in
                 defer { busy.signal() }
                 guard id == generation, let cg else { return }
@@ -197,7 +199,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                 boxes = results?.boxes ?? []
                 timing.text = results.map { String(format:"  预处理 %.1f   推理 %.1f   后处理 %.1f ms  ", $0.pre,$0.inference,$0.post) }
                 drawBoxes()
-                show(!detect ? "检测已关" : results == nil ? "模型运行失败" : "检测已开 · " + String(boxes.count) + " 个目标")
+                let name = direct ? "NMS-Free" : "RAW"
+                show(name + (!detect ? " · 检测已关" : results == nil ? " · 模型运行失败" : " · " + String(boxes.count) + " 个目标"))
             }
         }
     }

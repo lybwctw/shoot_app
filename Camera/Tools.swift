@@ -10,6 +10,10 @@ extension Camera {
             v.clipsToBounds = true
         }
         panel.isHidden = true
+        panel.addSubview(modelPicker)
+        modelPicker.selectedSegmentIndex = UserDefaults.standard.bool(forKey:"directModel") ? 1 : 0
+        modelPicker.overrideUserInterfaceStyle = .dark
+        modelPicker.addTarget(self,action:#selector(changeModel),for:.valueChanged)
         for label in [timing,elapsed,total,confText,iouText] {
             label.textColor = .white
             label.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
@@ -38,7 +42,8 @@ extension Camera {
         elapsed.frame = CGRect(x:0,y:0,width:68,height:44)
         total.frame = CGRect(x:safe.width-68,y:0,width:68,height:44)
         timeline.frame = CGRect(x:70,y:0,width:safe.width-140,height:44)
-        panel.frame = CGRect(x:safe.maxX-330,y:bar.isHidden ? safe.maxY-146 : safe.maxY-196,width:330,height:94)
+        panel.frame = CGRect(x:safe.maxX-330,y:bar.isHidden ? safe.maxY-188 : safe.maxY-238,width:330,height:136)
+        modelPicker.frame = CGRect(x:12,y:94,width:306,height:34)
         confText.frame = CGRect(x:0,y:3,width:144,height:44)
         iouText.frame = CGRect(x:0,y:47,width:144,height:44)
         conf.frame = CGRect(x:144,y:3,width:170,height:44)
@@ -46,9 +51,21 @@ extension Camera {
     }
 
     @objc func settings() { panel.isHidden.toggle() }
+    @objc func changeModel() {
+        UserDefaults.standard.set(modelPicker.selectedSegmentIndex == 1,forKey:"directModel")
+        labels()
+        guard !loading else { return }
+        generation += 1
+        timing.text = nil
+        boxes = []
+        drawBoxes()
+        refresh = enabled && player != nil
+        if enabled && preview.image != nil { show("正在切换模型") }
+    }
     func labels() {
         confText.text = String(format:"置信度 Conf %.2f",conf.value)
-        iouText.text = String(format:"重叠度 IoU %.2f",iou.value)
+        iou.isEnabled = modelPicker.selectedSegmentIndex == 0
+        iouText.text = iou.isEnabled ? String(format:"重叠度 IoU %.2f",iou.value) : "无需 IoU"
     }
     @objc func adjust(_ slider:UISlider) {
         slider.value = (slider.value*100).rounded()/100
