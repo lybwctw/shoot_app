@@ -35,11 +35,15 @@ private struct Track {
     var axes: [Axis]
     var missed = 0
     var last: Double
+    var observed: CGRect
+    var velocity = CGVector.zero
+    var samples = 1
     static func values(_ r: CGRect) -> [CGFloat] { [r.midX,r.midY,r.width/r.height,r.height] }
     init(_ b: Box, _ number: Int, _ time: Double) {
         id = number
         cls = b.cls
         last = time
+        observed = b.rect
         axes = Self.values(b.rect).map { Axis(x:$0) }
         let variance = pow(max(1,b.rect.height/20),2)
         for i in [0,1,3] {
@@ -52,12 +56,48 @@ private struct Track {
         return CGRect(x:axes[0].x-w/2,y:axes[1].x-h/2,width:w,height:h)
     }
     mutating func update(_ b: Box, time: Double) {
+        let dt = CGFloat(time-last)
+        if dt > 0.001 {
+            let weight: CGFloat = samples == 1 ? 1 : 0.7
+            velocity.dx += weight*((b.rect.midX-observed.midX)/dt-velocity.dx)
+            velocity.dy += weight*((b.rect.midY-observed.midY)/dt-velocity.dy)
+            samples += 1
+        }
+        observed = b.rect
         let noise = pow(max(1,b.rect.height/20),2)
         for (i,value) in Self.values(b.rect).enumerated() {
             axes[i].correct(value,noise:i == 2 ? 0.1 : noise)
         }
         missed = 0
         last = time
+    }
+
+    // Small fast balls often move several diameters between processed frames.
+    // Compare both the Kalman prediction and recent measured velocity.
+    func ballCost(_ b: Box, time: Double, weak: Bool) -> Double {
+        let gap = CGFloat(max(0,time-last))
+        let size = max(1,(observed.width+observed.height)/2)
+        let ratio = (b.rect.width+b.rect.height)/(2*size)
+        guard ratio >= 0.45, ratio <= 2.2 else { return 2 }
+        let x = observed.midX + velocity.dx*gap
+        let y = observed.midY + velocity.dy*gap
+        let predicted = rect
+        let d1 = hypot(x-b.rect.midX,y-b.rect.midY)
+        let d2 = hypot(predicted.midX-b.rect.midX,predicted.midY-b.rect.midY)
+        var distance = min(d1,d2)/size
+        // A rim impact can reverse velocity while the ball is hidden.
+        if !weak && samples >= 3 && missed >= 2 && gap <= 0.85 && abs(ratio-1) < 0.35 {
+            let near = hypot(observed.midX-b.rect.midX,observed.midY-b.rect.midY)/size
+            if near < 2.5 { distance = min(distance,near+1) }
+        }
+        let speed = hypot(velocity.dx,velocity.dy)/size
+        let travel = min(6,speed*gap)
+        let radius = min(8,1.4 + 38*gap + 0.5*travel)
+        let gate = (samples == 1 ? min(8,2 + 60*gap) : radius) * (weak ? 0.8 : 1)
+        guard distance <= gate, gap <= (weak ? 0.25 : 0.85) else { return 2 }
+        let sizeError = abs(log(Double(ratio)))
+        let penalty = 0.16*sizeError + min(0.24,Double(missed)*0.04)
+        return 0.025 + Double(distance/gate)*(weak ? 0.42 : 0.67) + penalty
     }
 }
 
@@ -121,19 +161,20 @@ final class ByteTracker {
         let strong = input.filter { $0.score >= high }
         let weak = input.filter { $0.score < high }
         var matched = Set<Int>(), claimed = Set<Int>(), output = [Box]()
-        // First recover lost and active tracks, then rescue active tracks with weak boxes.
+        // Weak detections can reconnect a recently missed ball, but cannot start IDs.
         for pass in 0...1 {
-            let indices = tracks.indices.filter { !matched.contains($0) && (pass == 0 || tracks[$0].missed == 0) }
+            let indices = tracks.indices.filter { !matched.contains($0) && (pass == 0 || tracks[$0].missed == 0 || (tracks[$0].cls == 0 && tracks[$0].missed <= 4)) }
             let boxes = pass == 0 ? strong : weak
             let costs: [[Double]] = indices.map { i in
                 let a = tracks[i].rect
                 return boxes.map { b in
                     guard tracks[i].cls == b.cls else { return 2.0 }
                     let r = a.intersection(b.rect)
-                    if r.isEmpty { return 1.0 }
-                    let area = r.width*r.height
+                    let area: CGFloat = r.isEmpty ? 0 : r.width*r.height
                     let union = a.width*a.height + b.rect.width*b.rect.height - area
-                    return 1.0-Double(area/union)
+                    let cost = 1.0-Double(area/union)
+                    guard b.cls == 0 else { return cost }
+                    return min(cost,tracks[i].ballCost(b,time:time,weak:pass == 1))
                 }
             }
             for (row,j) in assign(costs,limit:pass == 0 ? 0.8 : 0.5) {

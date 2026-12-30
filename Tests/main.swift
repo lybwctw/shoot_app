@@ -15,3 +15,24 @@ precondition(ids(4,[box(5,0.9)]) == [1])
 precondition(ids(5,[box(6,0.9),box(7,0.7)]) == [1,3])
 precondition(ids(60,[box(6,0.9)]) == [4])
 print("ByteTrack checks passed")
+
+// Fast flight with disjoint detections, a weak recovery, then a deflection.
+let flight = ByteTracker()
+func ballID(_ frame: Int, _ x: CGFloat?, _ confidence: Float = 0.8) -> Int? {
+    let detections = x.map { [box($0,confidence)] } ?? []
+    return flight.step(detections,high:0.4,time:Double(frame)/30).first?.trackID
+}
+precondition(ballID(0,0) == 1)
+precondition(ballID(1,42) == 1)
+precondition(ballID(2,nil) == nil)
+precondition(ballID(3,120,0.2) == 1)
+precondition(ballID(4,150) == 1)
+for n in 5...23 { precondition(ballID(n,nil) == nil) }
+precondition(ballID(24,179) == 1)
+precondition(ballID(25,900) == 2)
+let pair = ByteTracker()
+for i in 0..<10 {
+    let x = CGFloat(i)*28
+    let b = pair.step([box(x,0.9),box(520-x,0.7)],high:0.4,time:Double(i)/30)
+    precondition(b.map { $0.trackID ?? 0 } == [1,2])
+}

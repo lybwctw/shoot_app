@@ -195,10 +195,11 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         }
     }
     func captureOutput(_ output:AVCaptureOutput,didOutput sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection) {
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), busy.wait(timeout:.now()) == .success else { return }
         DispatchQueue.main.async {
             guard self.player == nil && !self.loading else { self.busy.signal(); return }
-            self.process(CIImage(cvPixelBuffer:buffer),time:CACurrentMediaTime())
+            self.process(CIImage(cvPixelBuffer:buffer),time:timestamp.isFinite ? timestamp : CACurrentMediaTime())
         }
     }
     func process(_ image:CIImage,time:Double) {
