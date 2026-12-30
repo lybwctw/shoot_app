@@ -2,12 +2,6 @@ import UIKit
 import CoreML
 import CoreImage
 
-struct Box {
-    let rect: CGRect
-    let cls: Int
-    let score: Float
-}
-
 final class Detector {
     lazy var directModel: MLModel? = Bundle.main.url(forResource:"EndToEnd", withExtension:"mlmodelc").flatMap { try? MLModel(contentsOf:$0) }
     let context = CIContext(options: [.cacheIntermediates:false])
@@ -85,3 +79,4 @@ final class Detector {
                       post:(CACurrentMediaTime()-predicted)*1000)
     }
 }
+

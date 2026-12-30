@@ -35,6 +35,9 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var resumePlayback = false
     var loading = false
     var boxes = [Box]()
+    var tracker = ByteTracker()
+    let trackingButton = UIButton(type:.system)
+    var tracking = !UserDefaults.standard.bool(forKey:"trackingOff")
     let timing = UILabel(), elapsed = UILabel(), total = UILabel()
     let timeline = UISlider(), conf = UISlider(), iou = UISlider()
     let panel = UIView(), bar = UIView()
@@ -58,7 +61,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         status.layer.cornerRadius = 10
         status.clipsToBounds = true
         view.addSubview(status)
-        controls.spacing = 10
+        controls.spacing = 5
         view.addSubview(controls)
         for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick)),(UIButton(type:.system),"设置",#selector(settings))] {
             var config = UIButton.Configuration.filled()
@@ -69,6 +72,10 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
             button.addTarget(self,action:action,for:.touchUpInside)
             controls.addArrangedSubview(button)
         }
+        trackingButton.configuration = .filled()
+        trackingButton.addTarget(self,action:#selector(toggleTracking),for:.touchUpInside)
+        controls.addArrangedSubview(trackingButton)
+        trackingTitle()
         pause.isHidden = true
         setupTools()
         let center = NotificationCenter.default
@@ -96,9 +103,26 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let value = "  " + text + "  "
         if status.text != value { status.text = value; view.setNeedsLayout() }
     }
+    func trackingTitle() {
+        trackingButton.configuration?.title = tracking ? "追踪开" : "追踪关"
+        trackingButton.configuration?.baseBackgroundColor = tracking ? .systemBlue : .darkGray
+        view.setNeedsLayout()
+    }
+    @objc func toggleTracking() {
+        tracking.toggle()
+        UserDefaults.standard.set(!tracking,forKey:"trackingOff")
+        trackingTitle()
+        guard !loading else { return }
+        tracker = ByteTracker()
+        generation += 1
+        refresh = enabled && player != nil
+        boxes = []
+        drawBoxes()
+    }
     @objc func toggle() {
         guard !loading else { return }
         enabled.toggle()
+        tracker = ByteTracker()
         timing.isHidden = true
         timing.text = nil
         refresh = enabled && player != nil
@@ -122,12 +146,13 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
             preview.layer.addSublayer(border)
             let label = CATextLayer()
             label.contentsScale = UIScreen.main.scale
-            label.string = (b.cls == 0 ? "篮球 " : "篮筐 ") + String(Int(b.score*100)) + "%"
+            let number = b.trackID.map { "#\($0) " } ?? ""
+            label.string = number + (b.cls == 0 ? "篮球 " : "篮筐 ") + String(Int(b.score*100)) + "%"
             label.fontSize = 13
             label.alignmentMode = .center
             label.foregroundColor = UIColor.black.cgColor
             label.backgroundColor = color.cgColor
-            label.frame = CGRect(x:min(r.minX,preview.bounds.width-78),y:max(0,r.minY-19),width:78,height:19)
+            label.frame = CGRect(x:min(r.minX,preview.bounds.width-126),y:max(0,r.minY-19),width:126,height:19)
             preview.layer.addSublayer(label)
         }
     }
@@ -173,11 +198,12 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), busy.wait(timeout:.now()) == .success else { return }
         DispatchQueue.main.async {
             guard self.player == nil && !self.loading else { self.busy.signal(); return }
-            self.process(CIImage(cvPixelBuffer:buffer))
+            self.process(CIImage(cvPixelBuffer:buffer),time:CACurrentMediaTime())
         }
     }
-    func process(_ image:CIImage) {
+    func process(_ image:CIImage,time:Double) {
         let id = generation, detect = enabled
+        let activeTracker = tracking ? tracker : nil
         let threshold = conf.value, overlap = CGFloat(iou.value)
         let direct = modelPicker.selectedSegmentIndex == 1
         let firstVideoFrame = player != nil && preview.image == nil
@@ -190,7 +216,15 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                     show(detect ? "正在检测" : "检测已关")
                 }
             }
-            let results = detect ? (try? detector.detect(image, conf:threshold, iou:overlap, direct:direct)) : nil
+            let low = activeTracker == nil ? threshold : min(0.1,threshold/2)
+            let raw = detect ? (try? detector.detect(image, conf:low, iou:overlap, direct:direct)) : nil
+            let results = raw.map { result -> Detector.Result in
+                guard let activeTracker else { return result }
+                let start = CACurrentMediaTime()
+                let tracked = activeTracker.step(result.boxes,high:threshold,time:time)
+                return Detector.Result(boxes:tracked,pre:result.pre,inference:result.inference,
+                                       post:result.post+(CACurrentMediaTime()-start)*1000)
+            }
             DispatchQueue.main.async { [self] in
                 defer { busy.signal() }
                 guard id == generation, let cg else { return }
@@ -282,7 +316,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         if refresh, let lastImage, player.rate == 0 {
             guard busy.wait(timeout:.now()) == .success else { return }
             refresh = false
-            process(lastImage)
+            process(lastImage,time:time.seconds)
             return
         }
         guard output.hasNewPixelBuffer(forItemTime:time),busy.wait(timeout:.now()) == .success else { return }
@@ -292,7 +326,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let frame = image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY))
         lastImage = frame
         refresh = false
-        process(frame)
+        process(frame,time:time.seconds)
     }
     @objc func ended(_ note:Notification) {
         guard let item = note.object as? AVPlayerItem,item === player?.currentItem else { return }
@@ -301,7 +335,11 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     @objc func playPause() {
         guard let player else { return }
         if player.rate == 0 {
-            if pause.configuration?.title == "重播" { player.seek(to:.zero) }
+            if pause.configuration?.title == "重播" {
+                tracker = ByteTracker()
+                generation += 1
+                player.seek(to:.zero)
+            }
             player.play()
             pause.configuration?.title = "暂停"
         } else {
@@ -310,6 +348,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         }
     }
     func clearVideo() {
+        tracker = ByteTracker()
         pause.isEnabled = true
         seekID += 1
         seeking = false

@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
+          swiftc Camera/ByteTracker.swift Tests/main.swift -o tracker-tests
+          ./tracker-tests
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
           xcodebuild -project Shoot.xcodeproj -scheme Shoot -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -26,4 +28,5 @@ jobs:
         with:
           name: Shoot-unsigned
           path: Shoot.ipa
+
 
