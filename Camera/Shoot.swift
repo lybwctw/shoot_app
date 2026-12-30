@@ -37,6 +37,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     var boxes = [Box]()
     var shots = ShotCounter()
     let scoreboard = UILabel(), rateLabel = UILabel()
+    let scorePanel = UIView()
+    var flashRevision = 0
     let drawer = UIScrollView()
     let gear = UIButton(type:.system), detectionButton = UIButton(type:.system)
     let actions = UIStackView()
@@ -45,13 +47,16 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let rate = made+missed == 0 ? "—" : String(format:"%.0f%%",100*Double(made)/Double(made+missed))
         scoreboard.text = "命中  \(made)     未命中  \(missed)"
         rateLabel.text = "命中率  " + rate
-        scoreboard.layer.removeAllAnimations()
-        scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        if let hit {
-            scoreboard.backgroundColor = hit ? .systemGreen : .systemRed
-            UIView.animate(withDuration:0.7,delay:0.5,options:.allowUserInteraction,animations:{
-                self.scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-            })
+        flashRevision += 1
+        let revision = flashRevision
+        let idle = UIColor.black.withAlphaComponent(0.72)
+        scorePanel.layer.removeAllAnimations()
+        guard let hit else { scorePanel.backgroundColor = idle; return }
+        // Keep the actual background solid until the hold interval has elapsed.
+        scorePanel.backgroundColor = hit ? .systemGreen : .systemRed
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.8) { [weak self] in
+            guard let self, self.flashRevision == revision else { return }
+            UIView.animate(withDuration:0.35) { self.scorePanel.backgroundColor = idle }
         }
     }
     @objc func resetScore() {
@@ -91,9 +96,11 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         scoreboard.textColor = .white
         scoreboard.textAlignment = .center
         scoreboard.font = .monospacedDigitSystemFont(ofSize:18,weight:.bold)
-        scoreboard.layer.cornerRadius = 15
-        scoreboard.clipsToBounds = true
-        view.addSubview(scoreboard)
+        scorePanel.layer.cornerRadius = 15
+        scorePanel.clipsToBounds = true
+        view.addSubview(scorePanel)
+        scoreboard.backgroundColor = .clear
+        scorePanel.addSubview(scoreboard)
         updateScore()
         drawer.backgroundColor = UIColor(white:0.08,alpha:0.94)
         drawer.layer.cornerRadius = 18
@@ -150,7 +157,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         preview.frame = view.bounds
         let safe = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx:14,dy:12)
         gear.frame = CGRect(x:safe.minX,y:safe.minY,width:46,height:46)
-        scoreboard.frame = CGRect(x:view.bounds.midX-109,y:safe.maxY-46,width:218,height:46)
+        scorePanel.frame = CGRect(x:view.bounds.midX-109,y:safe.maxY-46,width:218,height:46)
+        scoreboard.frame = scorePanel.bounds
         scoreboard.adjustsFontSizeToFitWidth = true
         layoutTools(safe)
         outside.frame = view.bounds
