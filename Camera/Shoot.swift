@@ -45,6 +45,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         let rate = made+missed == 0 ? "—" : String(format:"%.0f%%",100*Double(made)/Double(made+missed))
         scoreboard.text = "命中  \(made)     未命中  \(missed)"
         rateLabel.text = "命中率  " + rate
+        scoreboard.layer.removeAllAnimations()
         scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
         if let hit {
             scoreboard.backgroundColor = hit ? .systemGreen : .systemRed
@@ -66,10 +67,12 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     let trackingButton = UIButton(type:.system)
     var tracking = !UserDefaults.standard.bool(forKey:"trackingOff")
     let timing = UILabel(), elapsed = UILabel(), total = UILabel()
-    let timeline = UISlider(), conf = UISlider(), iou = UISlider()
+    let timeline = UISlider(), conf = UISlider()
     let panel = UIView(), bar = UIView()
-    let modelPicker = UISegmentedControl(items:["RAW + NMS","NMS-Free"])
-    let confText = UILabel(), iouText = UILabel()
+    let overlayButton = UIButton(type:.system)
+    let outside = UIControl()
+    var showOverlay = UserDefaults.standard.bool(forKey:"showYOLO")
+    let confText = UILabel()
     var seeking = false, resumeAfterSeek = false, refresh = false
     var lastImage: CIImage?
     var seekID = 0
@@ -97,6 +100,9 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         drawer.isHidden = true
         drawer.alwaysBounceVertical = false
         drawer.overrideUserInterfaceStyle = .dark
+        outside.isHidden = true
+        outside.addTarget(self,action:#selector(settings),for:.touchUpInside)
+        view.addSubview(outside)
         view.addSubview(drawer)
         for row in [controls,actions] {
             row.spacing = 6
@@ -147,7 +153,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         scoreboard.frame = CGRect(x:view.bounds.midX-109,y:safe.maxY-46,width:218,height:46)
         scoreboard.adjustsFontSizeToFitWidth = true
         layoutTools(safe)
-        scoreboard.isHidden = !drawer.isHidden && drawer.frame.intersects(scoreboard.frame)
+        outside.frame = view.bounds
         drawBoxes()
     }
     func show(_ text:String) {
@@ -195,12 +201,12 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func drawBoxes() {
         preview.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        guard !drawer.isHidden, let size = preview.image?.size else { return }
+        guard showOverlay, let size = preview.image?.size else { return }
         let fit = AVMakeRect(aspectRatio:size,insideRect:preview.bounds)
         let scale = fit.width/size.width
         for b in boxes {
             let r = b.rect.applying(CGAffineTransform(a:scale,b:0,c:0,d:scale,tx:fit.minX,ty:fit.minY))
-            let color: UIColor = b.cls == 0 ? .systemOrange : .systemMint
+            let color: UIColor = [UIColor.systemOrange, .systemMint, .systemCyan][b.cls]
             let border = CALayer()
             border.frame = r
             border.borderWidth = 2
@@ -209,7 +215,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
             let label = CATextLayer()
             label.contentsScale = UIScreen.main.scale
             let number = b.trackID.map { "#\($0) " } ?? ""
-            label.string = number + (b.cls == 0 ? "篮球 " : "篮筐 ") + String(Int(b.score*100)) + "%"
+            label.string = number + ["篮球 ","篮筐 ","集帅 "][b.cls] + String(Int(b.score*100)) + "%"
             label.fontSize = 13
             label.alignmentMode = .center
             label.foregroundColor = UIColor.black.cgColor
@@ -267,8 +273,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     func process(_ image:CIImage,time:Double) {
         let id = generation, detect = enabled
         let activeTracker = tracking ? tracker : nil
-        let threshold = conf.value, overlap = CGFloat(iou.value)
-        let direct = modelPicker.selectedSegmentIndex == 1
+        let threshold = conf.value
         let firstVideoFrame = player != nil && preview.image == nil
         frames.async { [self] in
             let cg = detector.context.createCGImage(image,from:image.extent)
@@ -280,7 +285,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                 }
             }
             let low = activeTracker == nil ? threshold : min(0.1,threshold/2)
-            let raw = detect ? (try? detector.detect(image, conf:low, iou:overlap, direct:direct)) : nil
+            let raw = detect ? (try? detector.detect(image, conf:low)) : nil
             let results = raw.map { result -> Detector.Result in
                 guard let activeTracker else { return result }
                 let start = CACurrentMediaTime()
@@ -292,12 +297,12 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                 defer { busy.signal() }
                 guard id == generation, let cg else { return }
                 preview.image = UIImage(cgImage:cg)
-                timing.isHidden = results == nil
+                timing.isHidden = !showOverlay || results == nil
                 boxes = results?.boxes ?? []
                 if detect, let hit = shots.observe(boxes,at:time) { updateScore(hit) }
                 timing.text = results.map { String(format:"  预处理 %.1f   推理 %.1f   后处理 %.1f ms  ", $0.pre,$0.inference,$0.post) }
                 drawBoxes()
-                let name = direct ? "NMS-Free" : "RAW"
+                let name = "YOLO26n"
                 show(name + (!detect ? " · 检测已关" : results == nil ? " · 模型运行失败" : " · " + String(boxes.count) + " 个目标"))
             }
         }

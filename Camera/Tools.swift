@@ -3,30 +3,32 @@ import AVFoundation
 
 extension Camera {
     func setupTools() {
-        for v in [bar,panel,timing] {
+        for v in [bar,panel] {
             drawer.addSubview(v)
             v.backgroundColor = UIColor.black.withAlphaComponent(0.78)
             v.layer.cornerRadius = 10
             v.clipsToBounds = true
         }
         timing.adjustsFontSizeToFitWidth = true
-        panel.addSubview(modelPicker)
-        modelPicker.selectedSegmentIndex = UserDefaults.standard.bool(forKey:"directModel") ? 1 : 0
-        modelPicker.overrideUserInterfaceStyle = .dark
-        modelPicker.addTarget(self,action:#selector(changeModel),for:.valueChanged)
-        for label in [timing,elapsed,total,confText,iouText] {
+        timing.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        timing.layer.cornerRadius = 10
+        timing.clipsToBounds = true
+        view.insertSubview(timing,belowSubview:outside)
+        overlayButton.configuration = .filled()
+        overlayButton.addTarget(self,action:#selector(toggleOverlay),for:.touchUpInside)
+        panel.addSubview(overlayButton)
+        syncOverlay()
+        for label in [timing,elapsed,total,confText] {
             label.textColor = .white
             label.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
             label.textAlignment = .center
         }
         for v in [elapsed,total,timeline] as [UIView] { bar.addSubview(v) }
-        for v in [confText,iouText,conf,iou] as [UIView] { panel.addSubview(v) }
-        for (slider,key,value) in [(conf,"conf",Float(0.25)),(iou,"iou",Float(0.45))] {
-            slider.minimumValue = 0.01
-            slider.value = (UserDefaults.standard.object(forKey:key) as? NSNumber)?.floatValue ?? value
-            slider.accessibilityLabel = key
-            slider.addTarget(self,action:#selector(adjust(_:)),for:.valueChanged)
-        }
+        for v in [confText,conf] as [UIView] { panel.addSubview(v) }
+        conf.minimumValue = 0.01
+        conf.value = (UserDefaults.standard.object(forKey:"conf") as? NSNumber)?.floatValue ?? 0.25
+        conf.accessibilityLabel = "置信度"
+        conf.addTarget(self,action:#selector(adjust(_:)),for:.valueChanged)
         labels()
         timeline.accessibilityLabel = "视频进度"
         timeline.addTarget(self,action:#selector(beginSeek),for:.touchDown)
@@ -35,7 +37,7 @@ extension Camera {
     }
 
     func layoutTools(_ safe:CGRect) {
-        drawer.frame = CGRect(x:safe.minX+54,y:safe.minY,width:354,height:safe.height)
+        drawer.frame = CGRect(x:safe.minX+54,y:safe.minY,width:354,height:safe.height-54)
         rateLabel.frame = CGRect(x:14,y:6,width:326,height:30)
         controls.frame = CGRect(x:12,y:40,width:330,height:44)
         bar.isHidden = player == nil
@@ -45,49 +47,46 @@ extension Camera {
         timeline.frame = CGRect(x:68,y:0,width:194,height:44)
         let y: CGFloat = bar.isHidden ? 90 : 140
         actions.frame = CGRect(x:12,y:y,width:330,height:44)
-        panel.frame = CGRect(x:12,y:y+50,width:330,height:136)
+        panel.frame = CGRect(x:12,y:y+50,width:330,height:96)
         status.adjustsFontSizeToFitWidth = true
         status.textAlignment = .center
-        status.frame = CGRect(x:12,y:y+192,width:330,height:32)
-        timing.frame = CGRect(x:12,y:y+230,width:330,height:32)
-        timing.isHidden = timing.text == nil
-        drawer.contentSize = CGSize(width:354,height:y+274)
-        modelPicker.frame = CGRect(x:12,y:94,width:306,height:34)
+        status.frame = CGRect(x:12,y:y+152,width:330,height:32)
+        let available = drawer.isHidden ? safe.width-56 : safe.width-418
+        let width = min(360, max(0,available))
+        timing.frame = CGRect(x:safe.maxX-width,y:safe.minY,width:width,height:38)
+        timing.isHidden = !showOverlay || timing.text == nil
+        drawer.contentSize = CGSize(width:354,height:y+196)
+        overlayButton.frame = CGRect(x:10,y:47,width:310,height:42)
         confText.frame = CGRect(x:0,y:3,width:144,height:44)
-        iouText.frame = CGRect(x:0,y:47,width:144,height:44)
         conf.frame = CGRect(x:144,y:3,width:170,height:44)
-        iou.frame = CGRect(x:144,y:47,width:170,height:44)
     }
 
     @objc func settings() {
         drawer.isHidden.toggle()
+        outside.isHidden = drawer.isHidden
         gear.configuration?.image = UIImage(systemName:drawer.isHidden ? "gearshape.fill" : "xmark")
         gear.accessibilityLabel = drawer.isHidden ? "设置" : "关闭设置"
         if !drawer.isHidden { drawer.setContentOffset(.zero,animated:false) }
         view.setNeedsLayout()
         drawBoxes()
     }
-    @objc func changeModel() {
-        shots.interrupt()
-        tracker = ByteTracker()
-        UserDefaults.standard.set(modelPicker.selectedSegmentIndex == 1,forKey:"directModel")
-        labels()
-        guard !loading else { return }
-        generation += 1
-        timing.text = nil
-        boxes = []
+    @objc func toggleOverlay() {
+        showOverlay.toggle()
+        UserDefaults.standard.set(showOverlay,forKey:"showYOLO")
+        syncOverlay()
         drawBoxes()
-        refresh = enabled && player != nil
-        if enabled && preview.image != nil { show("正在切换模型") }
+    }
+    func syncOverlay() {
+        overlayButton.configuration?.title = showOverlay ? "隐藏 YOLO 标签和耗时" : "显示 YOLO 标签和耗时"
+        overlayButton.configuration?.baseBackgroundColor = showOverlay ? .systemBlue : .darkGray
+        timing.isHidden = !showOverlay || timing.text == nil
     }
     func labels() {
         confText.text = String(format:"置信度 Conf %.2f",conf.value)
-        iou.isEnabled = modelPicker.selectedSegmentIndex == 0
-        iouText.text = iou.isEnabled ? String(format:"重叠度 IoU %.2f",iou.value) : "无需 IoU"
     }
     @objc func adjust(_ slider:UISlider) {
         slider.value = (slider.value*100).rounded()/100
-        UserDefaults.standard.set(slider.value,forKey:slider === conf ? "conf" : "iou")
+        UserDefaults.standard.set(slider.value,forKey:"conf")
         labels()
         if enabled && player != nil && !loading {
             generation += 1
