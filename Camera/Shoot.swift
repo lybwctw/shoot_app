@@ -47,7 +47,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         rateLabel.text = "命中率  " + rate
         scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
         if let hit {
-            scoreboard.backgroundColor = hit ? .systemGreen : .systemOrange
+            scoreboard.backgroundColor = hit ? .systemGreen : .systemRed
             UIView.animate(withDuration:0.7,delay:0.5,options:.allowUserInteraction,animations:{
                 self.scoreboard.backgroundColor = UIColor.black.withAlphaComponent(0.72)
             })
