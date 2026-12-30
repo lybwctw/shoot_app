@@ -1,145 +1,274 @@
 import SwiftUI
 import AVFoundation
-import CoreImage
+import PhotosUI
 
 @main
 struct ShootApp: App {
     var body: some Scene {
-        WindowGroup { CameraScreen().ignoresSafeArea() }
+        WindowGroup { Screen().ignoresSafeArea() }
     }
 }
-
-struct CameraScreen: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> CameraController { CameraController() }
-    func updateUIViewController(_ controller: CameraController, context: Context) {}
+struct Screen: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Camera { Camera() }
+    func updateUIViewController(_ controller: Camera, context: Context) {}
 }
 
-final class CameraController: UIViewController {
-    private let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "camera.session")
-    private let preview = UIImageView()
-    private let frames = DispatchQueue(label: "camera.frames")
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    private let pending = DispatchSemaphore(value: 1)
-    private var grayscale = false // Accessed only on frames.
-    private let message = UIButton(type: .system)
+final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    let setup = DispatchQueue(label:"session")
+    let frames = DispatchQueue(label:"inference")
+    let detector = Detector()
+    let preview = UIImageView()
+    let status = UILabel()
+    let controls = UIStackView()
+    let back = UIButton(type:.system)
+    let pause = UIButton(type:.system)
+    let busy = DispatchSemaphore(value:1)
+    var enabled = true
+    var generation = 0
+    var player: AVPlayer?
+    var output: AVPlayerItemVideoOutput?
+    var link: CADisplayLink?
+    var transform = CGAffineTransform.identity
+    var file: URL?
+    var resumePlayback = false
+    var loading = false
+    var boxes = [Box]()
 
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscapeRight }
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        preview.contentMode = .scaleAspectFill
-        preview.clipsToBounds = true
+        preview.contentMode = .scaleAspectFit
+        preview.isUserInteractionEnabled = true
+        preview.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(toggle)))
         view.addSubview(preview)
-        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        message.setTitleColor(.white, for: .normal)
-        message.titleLabel?.numberOfLines = 0
-        message.titleLabel?.textAlignment = .center
-        message.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        message.isUserInteractionEnabled = false
-        view.addSubview(message)
+        status.textColor = .white
+        status.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        status.font = .boldSystemFont(ofSize:15)
+        status.layer.cornerRadius = 10
+        status.clipsToBounds = true
+        view.addSubview(status)
+        controls.spacing = 10
+        view.addSubview(controls)
+        for (button,title,action) in [(back,"相机",#selector(camera)),(pause,"暂停",#selector(playPause)),(UIButton(type:.system),"相册视频",#selector(pick))] {
+            var config = UIButton.Configuration.filled()
+            config.title = title
+            config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.7)
+            config.baseForegroundColor = .white
+            button.configuration = config
+            button.addTarget(self,action:action,for:.touchUpInside)
+            controls.addArrangedSubview(button)
+        }
+        pause.isHidden = true
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(start), name: UIApplication.didBecomeActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(stop), name: UIApplication.willResignActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(failed), name: AVCaptureSession.runtimeErrorNotification, object: session)
+        center.addObserver(self,selector:#selector(active),name:UIApplication.didBecomeActiveNotification,object:nil)
+        center.addObserver(self,selector:#selector(inactive),name:UIApplication.willResignActiveNotification,object:nil)
+        center.addObserver(self,selector:#selector(ended(_:)),name:.AVPlayerItemDidPlayToEndTime,object:nil)
+        show("准备中")
     }
-
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        active()
+    }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         preview.frame = view.bounds
-        message.frame = view.bounds.insetBy(dx: 24, dy: 60)
+        let safe = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx:14,dy:12)
+        let size = controls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        controls.frame = CGRect(x:safe.maxX-size.width,y:safe.maxY-44,width:size.width,height:44)
+        status.sizeToFit()
+        status.frame = CGRect(x:safe.minX,y:safe.minY,width:min(safe.width,status.bounds.width+6),height:34)
+        drawBoxes()
     }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        start()
+    func show(_ text:String) {
+        let value = "  " + text + "  "
+        if status.text != value { status.text = value; view.setNeedsLayout() }
     }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        stop()
+    @objc func toggle() {
+        guard !loading else { return }
+        enabled.toggle()
+        generation += 1
+        boxes = []
+        drawBoxes()
+        show(enabled ? "检测已开" : "检测已关")
     }
-
-    @objc private func stop() {
-        queue.async { [session] in
-            if session.isRunning { session.stopRunning() }
+    func drawBoxes() {
+        preview.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        guard let size = preview.image?.size else { return }
+        let fit = AVMakeRect(aspectRatio:size,insideRect:preview.bounds)
+        let scale = fit.width/size.width
+        for b in boxes {
+            let r = b.rect.applying(CGAffineTransform(a:scale,b:0,c:0,d:scale,tx:fit.minX,ty:fit.minY))
+            let color: UIColor = b.cls == 0 ? .systemOrange : .systemMint
+            let border = CALayer()
+            border.frame = r
+            border.borderWidth = 2
+            border.borderColor = color.cgColor
+            preview.layer.addSublayer(border)
+            let label = CATextLayer()
+            label.contentsScale = UIScreen.main.scale
+            label.string = (b.cls == 0 ? "篮球 " : "篮筐 ") + String(Int(b.score*100)) + "%"
+            label.fontSize = 13
+            label.alignmentMode = .center
+            label.foregroundColor = UIColor.black.cgColor
+            label.backgroundColor = color.cgColor
+            label.frame = CGRect(x:min(r.minX,preview.bounds.width-78),y:max(0,r.minY-19),width:78,height:19)
+            preview.layer.addSublayer(label)
         }
     }
-
-    @objc private func tapped() {
-        if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
-            UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-        } else if message.currentTitle == nil && preview.image != nil {
-            frames.async { self.grayscale.toggle() }
-        } else {
-            start()
-        }
+    @objc func inactive() {
+        resumePlayback = player?.rate != 0 && player != nil
+        player?.pause()
+        setup.async { [session] in session.stopRunning() }
     }
-
-    @objc private func failed() {
-        DispatchQueue.main.async { [weak self] in
-            self?.message.setTitle("相机无法启动，轻点重试", for: .normal)
+    @objc func active() {
+        guard viewIfLoaded?.window != nil, !loading, presentedViewController == nil, UIApplication.shared.applicationState == .active else { return }
+        if player != nil {
+            if resumePlayback { player?.play(); resumePlayback = false }
+            return
         }
-    }
-
-    @objc private func start() {
-        guard viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        switch AVCaptureDevice.authorizationStatus(for:.video) {
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
-                DispatchQueue.main.async { self?.start() }
-            }
-        case .denied:
-            message.setTitle("需要相机权限\n轻点这里，去设置中打开相机", for: .normal)
+            AVCaptureDevice.requestAccess(for:.video) { [weak self] _ in DispatchQueue.main.async { self?.active() } }
         case .authorized:
-            message.setTitle(nil, for: .normal)
-            queue.async { [weak self, session] in
+            setup.async { [self] in
                 if session.inputs.isEmpty {
-                    guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-                          let input = try? AVCaptureDeviceInput(device: camera),
-                          session.canAddInput(input) else {
-                        self?.failed()
-                        return
+                    let out = AVCaptureVideoDataOutput()
+                    out.alwaysDiscardsLateVideoFrames = true
+                    out.setSampleBufferDelegate(self,queue:DispatchQueue(label:"camera.frames"))
+                    guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back),
+                          let input = try? AVCaptureDeviceInput(device:device),session.canAddInput(input) else {
+                        DispatchQueue.main.async { self.show("无法打开相机") }; return
                     }
-                    session.beginConfiguration()
-                    if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+                    session.sessionPreset = .hd1280x720
                     session.addInput(input)
-                    let output = AVCaptureVideoDataOutput()
-                    output.alwaysDiscardsLateVideoFrames = true
-                    output.setSampleBufferDelegate(self, queue: self?.frames)
-                    guard session.canAddOutput(output) else {
+                    guard session.canAddOutput(out) else {
                         session.removeInput(input)
-                        session.commitConfiguration()
-                        self?.failed()
-                        return
+                        DispatchQueue.main.async { self.show("相机输出不可用") }; return
                     }
-                    session.addOutput(output)
-                    session.commitConfiguration()
+                    session.addOutput(out)
+                    out.connection(with:.video)?.videoOrientation = .landscapeRight
                 }
                 if !session.isRunning { session.startRunning() }
             }
-        default:
-            message.setTitle("此设备限制了相机使用", for: .normal)
+        default: show("请在设置中允许相机，或选择相册视频")
         }
+    }
+    func captureOutput(_ output:AVCaptureOutput,didOutput sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), busy.wait(timeout:.now()) == .success else { return }
+        DispatchQueue.main.async {
+            guard self.player == nil && !self.loading else { self.busy.signal(); return }
+            self.process(CIImage(cvPixelBuffer:buffer))
+        }
+    }
+    func process(_ image:CIImage) {
+        let id = generation, detect = enabled
+        frames.async { [self] in
+            let results = detect ? (try? detector.detect(image)) : []
+            let cg = detector.context.createCGImage(image,from:image.extent)
+            DispatchQueue.main.async { [self] in
+                defer { busy.signal() }
+                guard id == generation, let cg else { return }
+                preview.image = UIImage(cgImage:cg)
+                boxes = results ?? []
+                drawBoxes()
+                show(!detect ? "检测已关" : results == nil ? "模型运行失败" : "检测已开 · " + String(boxes.count) + " 个目标")
+            }
+        }
+    }
+    @objc func pick() {
+        guard !loading else { return }
+        var config = PHPickerConfiguration()
+        config.filter = .videos
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration:config)
+        picker.delegate = self
+        present(picker,animated:true)
+    }
+    func picker(_ picker:PHPickerViewController,didFinishPicking results:[PHPickerResult]) {
+        picker.dismiss(animated:true)
+        guard let provider = results.first?.itemProvider else { return }
+        clearVideo()
+        loading = true
+        setup.async { [session] in session.stopRunning() }
+        show("正在读取视频")
+        let id = generation
+        provider.loadFileRepresentation(forTypeIdentifier:"public.movie") { url,_ in
+            var copy:URL?
+            if let url {
+                let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension)
+                do { try FileManager.default.copyItem(at:url,to:dest); copy = dest } catch {}
+            }
+            DispatchQueue.main.async { [copy] in
+                guard self.generation == id else {
+                    if let copy { try? FileManager.default.removeItem(at:copy) }
+                    return
+                }
+                self.loading = false
+                guard let copy else { self.show("读取失败，请重新选择视频"); return }
+                self.file = copy
+                let asset = AVURLAsset(url:copy)
+                guard let track = asset.tracks(withMediaType:.video).first else { self.show("视频格式不支持"); return }
+                self.transform = track.preferredTransform
+                let item = AVPlayerItem(asset:asset)
+                let out = AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+                item.add(out)
+                self.output = out
+                self.player = AVPlayer(playerItem:item)
+                self.player?.isMuted = true
+                self.pause.isHidden = false
+                self.pause.configuration?.title = "暂停"
+                self.view.setNeedsLayout()
+                self.link = CADisplayLink(target:self,selector:#selector(self.tick))
+                self.link?.add(to:.main,forMode:.common)
+                self.player?.play()
+            }
+        }
+    }
+    @objc func tick() {
+        guard let output,let player else { return }
+        if player.currentItem?.status == .failed { show("播放失败，请重新选择视频"); return }
+        let time = player.currentTime()
+        guard output.hasNewPixelBuffer(forItemTime:time),busy.wait(timeout:.now()) == .success else { return }
+        guard let buffer = output.copyPixelBuffer(forItemTime:time,itemTimeForDisplay:nil) else { busy.signal(); return }
+        let t = transform
+        let image = CIImage(cvPixelBuffer:buffer).transformed(by:CGAffineTransform(a:t.a,b:-t.b,c:-t.c,d:t.d,tx:0,ty:0))
+        process(image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY)))
+    }
+    @objc func ended(_ note:Notification) {
+        guard let item = note.object as? AVPlayerItem,item === player?.currentItem else { return }
+        pause.configuration?.title = "重播"
+    }
+    @objc func playPause() {
+        guard let player else { return }
+        if player.rate == 0 {
+            if pause.configuration?.title == "重播" { player.seek(to:.zero) }
+            player.play()
+            pause.configuration?.title = "暂停"
+        } else {
+            player.pause()
+            pause.configuration?.title = "继续"
+        }
+    }
+    func clearVideo() {
+        generation += 1
+        loading = false
+        link?.invalidate()
+        link = nil
+        player?.pause()
+        player = nil
+        output = nil
+        if let file { try? FileManager.default.removeItem(at:file) }
+        file = nil
+        pause.isHidden = true
+        preview.image = nil
+        boxes = []
+        view.setNeedsLayout()
+    }
+    @objc func camera() {
+        clearVideo()
+        active()
     }
 }
 
-extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
-                       from connection: AVCaptureConnection) {
-        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-              pending.wait(timeout: .now()) == .success else { return }
-        // The rear camera delivers landscape buffers. This app is portrait-only.
-        var image = CIImage(cvPixelBuffer: buffer).oriented(.right)
-        if grayscale {
-            image = image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
-        }
-        guard let frame = context.createCGImage(image, from: image.extent) else {
-            pending.signal()
-            return
-        }
-        DispatchQueue.main.async { [weak self, pending] in
-            self?.preview.image = UIImage(cgImage: frame)
-            pending.signal()
-        }
-    }
-}
