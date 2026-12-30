@@ -195,6 +195,25 @@ final class ByteTracker {
         }
     }
 
+    // Nearly identical person boxes can otherwise start a second track that
+    // competes with the first on every subsequent frame.
+    private func distinctBoxes(_ sorted: [Box]) -> [Box] {
+        var kept = [Box]()
+        for b in sorted {
+            if b.cls == 2 && kept.contains(where: { other in
+                guard other.cls == 2 else { return false }
+                let a = other.rect, r = b.rect
+                let overlap = a.intersection(r)
+                guard !overlap.isEmpty else { return false }
+                let area = overlap.width * overlap.height
+                let union = a.width*a.height + r.width*r.height - area
+                return area > 0.8*union && abs(a.midX-r.midX) < min(a.width,r.width)*0.12
+            }) { continue }
+            kept.append(b)
+        }
+        return kept
+    }
+
     func step(_ detections: [Box], high: Float, time: Double) -> [Box] {
         let elapsed = time-(previous ?? time)
         if elapsed < 0 { tracks.removeAll() }
@@ -207,21 +226,32 @@ final class ByteTracker {
         for i in tracks.indices {
             for k in 0..<4 { tracks[i].axes[k].predict(dt) }
         }
-        let input = detections.filter { !$0.rect.isEmpty && $0.score >= min(0.1,high/2) }
+        let ranked = detections.filter { !$0.rect.isEmpty && $0.score >= min(0.1,high/2) }
             .sorted { $0.score > $1.score }.prefix(100)
+        let input = distinctBoxes(Array(ranked))
         let strong = input.filter { $0.score >= high }
         let weak = input.filter { $0.score < high }
         var matched = Set<Int>(), claimed = Set<Int>(), output = [Box]()
-        // Weak detections can reconnect recent tracks, but cannot start IDs.
-        for pass in 0...1 {
+        // Match visible players before dormant tracks. Reserve each detection
+        // only once, including during weak-score recovery.
+        var usedWeak = Set<Int>()
+        for stage in 0..<4 {
+            let pass = stage / 2
+            let recovering = stage % 2 == 1
             let indices = tracks.indices.filter { index in
                 guard !matched.contains(index) else { return false }
                 let track = tracks[index]
+                let dormant = track.cls == 2 && track.missed > 0
+                guard dormant == recovering else { return false }
                 if pass == 0 { return true }
                 if track.cls == 2 { return time-track.last <= 1.2 }
                 return track.missed == 0 || (track.cls == 0 && track.missed <= 4)
             }
-            let boxes = pass == 0 ? strong : weak
+            guard !indices.isEmpty else { continue }
+            let candidates = pass == 0 ? strong : weak
+            let available = candidates.indices.filter { pass == 0 ? !claimed.contains($0) : !usedWeak.contains($0) }
+            guard !available.isEmpty else { continue }
+            let boxes = available.map { candidates[$0] }
             let costs: [[Double]] = indices.map { i in
                 let a = tracks[i].rect
                 return boxes.map { b in
@@ -232,8 +262,11 @@ final class ByteTracker {
                     let cost = 1.0-Double(area/union)
                     if b.cls == 2 {
                         let position = tracks[i].playerCost(b,time:time,weak:pass == 1)
-                        if time-tracks[i].last > 0.35 { return position }
-                        return min(cost,position + 0.10*cost)
+                        let age = time-tracks[i].last
+                        if age > 0.35 { return position }
+                        let distanceCost = min(cost,position + 0.10*cost)
+                        // Break ties between dormant IDs in favor of the most recent one.
+                        return distanceCost + min(0.18,Double(tracks[i].missed)*0.025)
                     }
                     let motion = b.cls == 0 ? min(cost,tracks[i].ballCost(b,time:time,weak:pass == 1)) : cost
                     // For a singleton prefer a plausible match with stronger evidence.
@@ -246,7 +279,8 @@ final class ByteTracker {
             for (row,j) in assign(costs,limit:pass == 0 ? 0.8 : 0.5) {
                 let i = indices[row]
                 matched.insert(i)
-                if pass == 0 { claimed.insert(j) }
+                if pass == 0 { claimed.insert(available[j]) }
+                else { usedWeak.insert(available[j]) }
                 var b = boxes[j]
                 tracks[i].update(b,time:time)
                 b.trackID = tracks[i].id

@@ -96,3 +96,24 @@ precondition(peopleIDs(0.9,[person(68,125,0.16),person(335)]) == [3,4])
 precondition(peopleIDs(2.9,[person(330),person(75)]) == [3,4])
 precondition(peopleIDs(3.0,[person(800)]) == [5])
 precondition(peopleIDs(6,[person(75)]) == [6])
+
+// A dormant neighbour is closer on every other frame. It must not steal
+// the only visible player's detection, even with alternating scores.
+let neighbours = ByteTracker()
+func visible(_ frame: Int, _ boxes: [Box]) -> [Int] {
+    neighbours.step(boxes,high:0.25,time:Double(frame)/30).compactMap { $0.trackID }.sorted()
+}
+precondition(visible(0,[person(30,160,0.95),person(52)]) == [3,4])
+precondition(visible(1,[person(31)]) == [3])
+for i in 2...24 {
+    let x: CGFloat = i.isMultiple(of:2) ? 52 : 31
+    let confidence: Float = i.isMultiple(of:3) ? 0.18 : 0.8
+    precondition(visible(i,[person(x,160,confidence)]) == [3])
+}
+precondition(visible(25,[person(31),person(53)]) == [3,4])
+let duplicate = ByteTracker()
+for i in 0..<30 {
+    let a: Float = i.isMultiple(of:2) ? 0.95 : 0.65
+    let tracked = duplicate.step([person(10,160,a),person(12)],high:0.25,time:Double(i)/30)
+    precondition(tracked.count == 1 && tracked.first?.trackID == 3)
+}
