@@ -120,7 +120,13 @@ private struct Track {
 
 final class ByteTracker {
     private var tracks = [Track]()
-    private var nextID = 1
+    private let fixedIDs: [Int:Int]
+    private var nextID: Int
+
+    init(singleCourt: Bool = true) {
+        fixedIDs = singleCourt ? [0:1, 1:2] : [:]
+        nextID = singleCourt ? 3 : 1
+    }
     private var previous: Double?
 
     // Hungarian assignment with one unmatched option per track.
@@ -190,8 +196,12 @@ final class ByteTracker {
                     let area: CGFloat = r.isEmpty ? 0 : r.width*r.height
                     let union = a.width*a.height + b.rect.width*b.rect.height - area
                     let cost = 1.0-Double(area/union)
-                    guard b.cls == 0 else { return cost }
-                    return min(cost,tracks[i].ballCost(b,time:time,weak:pass == 1))
+                    let motion = b.cls == 0 ? min(cost,tracks[i].ballCost(b,time:time,weak:pass == 1)) : cost
+                    // For a singleton prefer a plausible match with stronger evidence.
+                    if fixedIDs[b.cls] != nil && motion <= (pass == 0 ? 0.8 : 0.5) {
+                        return motion * (1 - 0.25*Double(b.score))
+                    }
+                    return motion
                 }
             }
             for (row,j) in assign(costs,limit:pass == 0 ? 0.8 : 0.5) {
@@ -205,8 +215,19 @@ final class ByteTracker {
             }
         }
         for i in tracks.indices where !matched.contains(i) { tracks[i].missed += 1 }
+        var emitted = Set(output.map { $0.cls })
         for j in strong.indices where !claimed.contains(j) {
             var b = strong[j]
+            if let id = fixedIDs[b.cls] {
+                // One physical object per reserved class. Reacquire with fresh
+                // motion state but keep its identity, even after a long gap.
+                guard emitted.insert(b.cls).inserted else { continue }
+                tracks.removeAll { $0.cls == b.cls }
+                tracks.append(Track(b,id,time))
+                b.trackID = id
+                output.append(b)
+                continue
+            }
             b.trackID = nextID
             tracks.append(Track(b,nextID,time))
             nextID += 1

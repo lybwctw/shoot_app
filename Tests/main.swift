@@ -3,7 +3,7 @@ import CoreGraphics
 func box(_ x: CGFloat, _ score: Float, _ cls: Int = 0) -> Box {
     Box(rect:CGRect(x:x,y:0,width:24,height:24),cls:cls,score:score)
 }
-let tracker = ByteTracker()
+let tracker = ByteTracker(singleCourt:false)
 func ids(_ frame: Int, _ boxes: [Box]) -> [Int] {
     tracker.step(boxes,high:0.4,time:Double(frame)/30).compactMap { $0.trackID }
 }
@@ -17,7 +17,7 @@ precondition(ids(60,[box(6,0.9)]) == [4])
 print("ByteTrack checks passed")
 
 // Fast flight with disjoint detections, a weak recovery, then a deflection.
-let flight = ByteTracker()
+let flight = ByteTracker(singleCourt:false)
 func ballID(_ frame: Int, _ x: CGFloat?, _ confidence: Float = 0.8) -> Int? {
     let detections = x.map { [box($0,confidence)] } ?? []
     return flight.step(detections,high:0.4,time:Double(frame)/30).first?.trackID
@@ -30,7 +30,7 @@ precondition(ballID(4,150) == 1)
 for n in 5...23 { precondition(ballID(n,nil) == nil) }
 precondition(ballID(24,179) == 1)
 precondition(ballID(25,900) == 2)
-let pair = ByteTracker()
+let pair = ByteTracker(singleCourt:false)
 for i in 0..<10 {
     let x = CGFloat(i)*28
     let b = pair.step([box(x,0.9),box(520-x,0.7)],high:0.4,time:Double(i)/30)
@@ -45,3 +45,15 @@ for (i,y) in heights.enumerated() {
     let result = bounce.step(detections,high:0.25,time:Double(i)/30)
     if y != nil { precondition(result.first?.trackID == 1) }
 }
+
+// The rim can appear first. Duplicate candidates must never spawn another ID.
+let court = ByteTracker()
+precondition(court.step([box(80,0.8,1)],high:0.25,time:0).first?.trackID == 2)
+let scene = court.step([box(400,0.9),box(200,0.7),box(80,0.8,1),box(300,0.7,1)],high:0.25,time:0.04)
+precondition(scene.count == 2 && scene.allSatisfy { $0.trackID == $0.cls+1 })
+let jump = court.step([box(1200,0.9)],high:0.25,time:0.08)
+precondition(jump.count == 1 && jump.first?.trackID == 1)
+precondition(court.step([],high:0.25,time:2).isEmpty)
+let recovered = court.step([box(0,0.8),box(200,0.9,1),box(400,0.7,2),box(600,0.6,2)],high:0.25,time:10)
+precondition(recovered.count == 4 && Set(recovered.compactMap { $0.trackID }) == Set([1,2,3,4]))
+precondition(recovered.filter { $0.cls < 2 }.allSatisfy { $0.trackID == $0.cls+1 })
