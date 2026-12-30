@@ -17,6 +17,9 @@ extension Camera {
         overlayButton.configuration = .filled()
         overlayButton.addTarget(self,action:#selector(toggleOverlay),for:.touchUpInside)
         panel.addSubview(overlayButton)
+        trailButton.configuration = .filled()
+        trailButton.addTarget(self,action:#selector(toggleFire),for:.touchUpInside)
+        panel.addSubview(trailButton)
         syncOverlay()
         for label in [timing,elapsed,total,confText] {
             label.textColor = .white
@@ -47,16 +50,17 @@ extension Camera {
         timeline.frame = CGRect(x:68,y:0,width:194,height:44)
         let y: CGFloat = bar.isHidden ? 90 : 140
         actions.frame = CGRect(x:12,y:y,width:330,height:44)
-        panel.frame = CGRect(x:12,y:y+50,width:330,height:96)
+        panel.frame = CGRect(x:12,y:y+50,width:330,height:144)
         status.adjustsFontSizeToFitWidth = true
         status.textAlignment = .center
-        status.frame = CGRect(x:12,y:y+152,width:330,height:32)
+        status.frame = CGRect(x:12,y:y+200,width:330,height:32)
         let available = drawer.isHidden ? safe.width-56 : safe.width-418
         let width = min(360, max(0,available))
         timing.frame = CGRect(x:safe.maxX-width,y:safe.minY,width:width,height:38)
         timing.isHidden = !showOverlay || timing.text == nil
-        drawer.contentSize = CGSize(width:354,height:y+196)
-        overlayButton.frame = CGRect(x:10,y:47,width:310,height:42)
+        drawer.contentSize = CGSize(width:354,height:y+244)
+        trailButton.frame = CGRect(x:10,y:47,width:310,height:42)
+        overlayButton.frame = CGRect(x:10,y:95,width:310,height:42)
         confText.frame = CGRect(x:0,y:3,width:144,height:44)
         conf.frame = CGRect(x:144,y:3,width:170,height:44)
     }
@@ -76,7 +80,15 @@ extension Camera {
         syncOverlay()
         drawBoxes()
     }
+    @objc func toggleFire() {
+        fireEnabled.toggle()
+        UserDefaults.standard.set(!fireEnabled,forKey:"hideFireTrail")
+        syncOverlay()
+        drawBoxes()
+    }
     func syncOverlay() {
+        trailButton.configuration?.title = fireEnabled ? "投篮特效  ·  开" : "投篮特效  ·  关"
+        trailButton.configuration?.baseBackgroundColor = fireEnabled ? .systemOrange : .darkGray
         overlayButton.configuration?.title = showOverlay ? "隐藏 YOLO 标签和耗时" : "显示 YOLO 标签和耗时"
         overlayButton.configuration?.baseBackgroundColor = showOverlay ? .systemBlue : .darkGray
         timing.isHidden = !showOverlay || timing.text == nil

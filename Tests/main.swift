@@ -117,3 +117,22 @@ for i in 0..<30 {
     let tracked = duplicate.step([person(10,160,a),person(12)],high:0.25,time:Double(i)/30)
     precondition(tracked.count == 1 && tracked.first?.trackID == 3)
 }
+
+var flightStats = ShotCounter()
+func toss(_ y: CGFloat, _ t: Double, player: Bool = true) -> Bool? {
+    var objects = [Box(rect:CGRect(x:90,y:y-10,width:20,height:20),cls:0,score:0.9),
+                   Box(rect:CGRect(x:50,y:90,width:100,height:20),cls:1,score:0.8)]
+    if player { objects.append(person(80,100)) }
+    return flightStats.observe(objects,at:t)
+}
+precondition(toss(205,0) == nil && toss(180,0.1) == nil)
+precondition(flightStats.trail.points.isEmpty)
+precondition(toss(134,0.2) == nil && toss(105,0.3) == nil)
+precondition(flightStats.trail.points.count == 2)
+precondition(toss(58,0.4,player:false) == nil)
+precondition(toss(160,0.6,player:false) == true)
+precondition(flightStats.trail.points.isEmpty)
+precondition(toss(130,2) == nil && toss(95,2.1) == nil)
+precondition(!flightStats.trail.points.isEmpty)
+flightStats.interrupt()
+precondition(flightStats.trail.points.isEmpty)

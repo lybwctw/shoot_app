@@ -65,6 +65,7 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         alert.addAction(UIAlertAction(title:"清零",style:.destructive) { _ in
             self.shots = ShotCounter()
             self.updateScore()
+            self.drawBoxes()
         })
         present(alert,animated:true)
     }
@@ -74,6 +75,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     let timing = UILabel(), elapsed = UILabel(), total = UILabel()
     let timeline = UISlider(), conf = UISlider()
     let panel = UIView(), bar = UIView()
+    let trailButton = UIButton(type:.system)
+    var fireEnabled = !UserDefaults.standard.bool(forKey:"hideFireTrail")
     let overlayButton = UIButton(type:.system)
     let outside = UIControl()
     var showOverlay = UserDefaults.standard.bool(forKey:"showYOLO")
@@ -209,9 +212,11 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
     }
     func drawBoxes() {
         preview.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        guard showOverlay, let size = preview.image?.size else { return }
+        guard let size = preview.image?.size else { return }
         let fit = AVMakeRect(aspectRatio:size,insideRect:preview.bounds)
         let scale = fit.width/size.width
+        drawFireTrail(shots.trail,fit:fit,scale:scale)
+        guard showOverlay else { return }
         for b in boxes {
             let r = b.rect.applying(CGAffineTransform(a:scale,b:0,c:0,d:scale,tx:fit.minX,ty:fit.minY))
             let color: UIColor = [UIColor.systemOrange, .systemMint, .systemCyan][b.cls]
@@ -373,7 +378,8 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
                     item.add(out)
                     self.output = out
                     self.player = AVPlayer(playerItem:item)
-                    self.player?.isMuted = true
+                    try? AVAudioSession.sharedInstance().setCategory(.playback,mode:.moviePlayback)
+                    self.player?.isMuted = false
                     self.pause.isHidden = false
                     self.pause.configuration?.title = "暂停"
                     self.view.setNeedsLayout()
@@ -447,7 +453,10 @@ final class Camera: UIViewController, PHPickerViewControllerDelegate, AVCaptureV
         link?.invalidate()
         link = nil
         player?.pause()
-        player = nil
+        if player != nil {
+            player = nil
+            try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        }
         output = nil
         if let file { try? FileManager.default.removeItem(at:file) }
         file = nil
